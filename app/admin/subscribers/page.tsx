@@ -20,7 +20,7 @@ type Subscriber = {
   lastPushFailureAt: number | null;
 };
 
-type AdminResponse = { redisCount: number; subscribers: Subscriber[] };
+type AdminResponse = { subscriberCount: number; subscribers: Subscriber[] };
 type TestResult = { total: number; attempted: number; sent: number; skippedDisabled: number; invalid: number; failed: number };
 
 function formatDate(value: number | null) {
@@ -38,13 +38,13 @@ function endpointLabel(endpoint: string) {
 
 export default function SubscribersAdminPage() {
   const [subscribers, setSubscribers] = useState<Subscriber[]>([]);
-  const [redisCount, setRedisCount] = useState(0);
+  const [subscriberCount, setSubscriberCount] = useState(0);\n  const [adminSecret, setAdminSecret] = useState("");\n  const [authorized, setAuthorized] = useState(false);
   const [loading, setLoading] = useState(true);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState("");
   const [testResult, setTestResult] = useState<TestResult | null>(null);
 
-  const loadSubscribers = useCallback(async () => {
+  useEffect(() => {\n    const storedSecret = sessionStorage.getItem("inkarete-admin-secret");\n    if (storedSecret) {\n      setAdminSecret(storedSecret);\n      setAuthorized(true);\n    } else {\n      setLoading(false);\n    }\n  }, []);\n\n  const loadSubscribers = useCallback(async () => {\n    if (!adminSecret) {\n      setLoading(false);\n      return;\n    }
     setLoading(true);
     setError("");
     try {
@@ -52,7 +52,7 @@ export default function SubscribersAdminPage() {
       if (!response.ok) throw new Error("خطا در دریافت Subscriberها");
       const data = (await response.json()) as AdminResponse;
       setSubscribers(data.subscribers);
-      setRedisCount(data.redisCount);
+      setSubscriberCount(data.subscriberCount);
     } catch (err) {
       setError(err instanceof Error ? err.message : "خطای نامشخص");
     } finally {
@@ -69,7 +69,7 @@ export default function SubscribersAdminPage() {
     setError("");
     setTestResult(null);
     try {
-      const response = await fetch("/api/admin/subscribers/test", { method: "POST" });
+      const response = await fetch("/api/admin/subscribers/test", { method: "POST", headers: { "x-admin-secret": adminSecret } });
       const data = (await response.json()) as TestResult & { error?: string };
       if (!response.ok) throw new Error(data.error || "ارسال اعلان تستی ناموفق بود");
       setTestResult(data);
@@ -99,11 +99,11 @@ export default function SubscribersAdminPage() {
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">وضعیت Web Push و چرخه عمر Subscriberها</p>
           </div>
           <div className="flex gap-2">
-            <button type="button" onClick={() => void sendTestPush()} disabled={testing || loading || subscribers.length === 0} className="flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">
+            <button type="button" onClick={() => void sendTestPush()} disabled={!authorized || testing || loading || subscribers.length === 0} className="flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">
               <SendIcon fontSize="small" />
               {testing ? "در حال ارسال..." : "ارسال تست به همه"}
             </button>
-            <button type="button" onClick={() => void loadSubscribers()} disabled={loading || testing} className="flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-600 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700">
+            <button type="button" onClick={() => void loadSubscribers()} disabled={!authorized || loading || testing} className="flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-600 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700">
               <RefreshIcon fontSize="small" />
               بروزرسانی
             </button>
@@ -111,7 +111,7 @@ export default function SubscribersAdminPage() {
         </div>
 
         <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-7">
-          <Stat label="کل Redis" value={redisCount} />
+          <Stat label="کل Subscriberها" value={subscriberCount} />
           <Stat label="نمایش داده‌شده" value={stats.total} />
           <Stat label="اعلان روشن" value={stats.enabled} />
           <Stat label="اعلان خاموش" value={stats.disabled} />
@@ -120,12 +120,12 @@ export default function SubscribersAdminPage() {
           <Stat label="Invalid" value={stats.invalid} />
         </div>
 
-        {redisCount !== subscribers.length && !loading && <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300">هشدار: تعداد رکوردهای Redis ({redisCount}) با تعداد Subscriberهای خوانده‌شده ({subscribers.length}) یکسان نیست.</div>}
+        
         {testResult && <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">ارسال تست انجام شد: {testResult.sent} ارسال موفق، {testResult.failed} ناموفق، {testResult.skippedDisabled} خاموش و {testResult.invalid} نامعتبر.</div>}
         {error && <div className="mb-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">{error}</div>}
 
         <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800">
-          {loading ? (
+          {!authorized ? (\n            <div className="p-8 text-center text-sm text-slate-400">برای مشاهده Subscriberها، ابتدا کلید مدیریت را وارد و روی «اتصال» کلیک کنید.<div className="mt-2 text-xs">کلید فقط در session همین تب نگهداری می‌شود.</div></div>\n          ) : loading ? (
             <div className="p-8 text-center text-sm text-slate-400">در حال دریافت اطلاعات...</div>
           ) : subscribers.length === 0 ? (
             <div className="p-8 text-center text-sm text-slate-400">هنوز Subscriberای ثبت نشده است.</div>
@@ -155,7 +155,7 @@ export default function SubscribersAdminPage() {
           )}
         </section>
 
-        <p className="mt-3 text-[11px] text-slate-400">این پنل فعلاً عمومی است. در مرحله بعد Authorization، Role و Permission به آن اضافه می‌شود.</p>
+        <p className="mt-3 text-[11px] text-slate-400">دسترسی این پنل با ADMIN_API_SECRET کنترل می‌شود. کلید فقط در session همین تب نگهداری می‌شود.</p>
       </div>
     </main>
   );

@@ -4,15 +4,13 @@
 
 ## وضعیت فعلی
 
-- Build فعلی: موفق
-- Preview Vercel: تست شده و موفق
-- هدف refactor: ساده‌سازی notification subsystem، حذف timezone تنظیم‌شدنی، حذف باقی‌مانده‌های priority و قابل‌اعتماد کردن notification روی موبایل/PWA.
-- `priority` از مدل task، UI و schema حذف شده است.
-- تنظیم `showCategories` برای کنترل نمایش CategorySelect اضافه شده است.
+- برنامه با Next.js App Router روی Vercel اجرا می‌شود.
+- Taskها و تنظیمات کاربر در IndexedDB محلی نگهداری می‌شوند.
+- Web Push فقط برای بیدار کردن Service Worker استفاده می‌شود؛ برنامه زمان‌بندی taskها را از سرور دریافت نمی‌کند.
+- `priority` و timezone قابل تنظیم از مدل و UI حذف شده‌اند.
+- `showCategories` نمایش CategorySelect را کنترل می‌کند.
 
-## معماری notification فعلی
-
-Notification باید بر اساس این مدل کار کند:
+## معماری Notification
 
 ```text
 GitHub Actions (~5 min wake-up)
@@ -21,8 +19,7 @@ GitHub Actions (~5 min wake-up)
 Vercel API / push wake-up
         |
         v
-Redis -> Web Push subscribers
-
+Supabase PostgreSQL -> Web Push subscribers
         |
         v
 Web Push -> Service Worker on device
@@ -38,48 +35,65 @@ check reminder window
 showNotification()
 ```
 
-### اصل مهم
-
-Web Push فقط یک **wake-up signal** است. Push نباید schedule کامل task را از server دریافت کند. Service Worker روی دستگاه taskهای local را از IndexedDB می‌خواند و بر اساس ساعت local دستگاه تصمیم می‌گیرد که notification باید نمایش داده شود یا نه.
-
-این طراحی عمداً به `setInterval` داخل `page.tsx` وابسته نیست، چون صفحه ممکن است روی موبایل بسته یا suspend شود.
+Web Push فقط یک **wake-up signal** است. Service Worker روی دستگاه taskهای local را از IndexedDB می‌خواند و بر اساس ساعت local دستگاه تصمیم می‌گیرد که notification باید نمایش داده شود یا نه. این طراحی به timer داخل صفحه وابسته نیست؛ صفحه ممکن است روی موبایل بسته یا suspend شود.
 
 ## Subscriber management
 
-Redis منبع persistence برای Web Push Subscriberها است و Subscriber نباید صرفاً به خاطر عدم دریافت موقت Push حذف شود.
+Supabase PostgreSQL منبع persistence برای Web Push Subscriberها است. جدول `public.push_subscriptions` از طریق migration زیر ساخته می‌شود:
 
-هر Subscriber علاوه بر Web Push subscription این وضعیت‌ها را دارد:
+- `supabase/migrations/20261128_create_push_subscriptions.sql`
 
-- `notificationEnabled`: ترجیح کاربر در خود برنامه؛ خاموش کردن آن Subscriber را حذف نمی‌کند.
+ویژگی‌های Subscriber:
+
+- `notificationEnabled`: ترجیح کاربر در برنامه؛ خاموش کردن آن Subscriber را حذف نمی‌کند.
 - `subscriptionStatus`: یکی از `active`, `unknown`, `invalid`.
-- `createdAt`
-- `lastSeenAt`
-- `lastPushAt`
-- `lastPushSuccessAt`
-- `lastPushFailureAt`
+- `createdAt`, `lastSeenAt`
+- `lastPushAt`, `lastPushSuccessAt`, `lastPushFailureAt`
 
-قطع اینترنت، خاموش بودن گوشی یا suspend بودن مرورگر به‌تنهایی به معنی inactive بودن Subscriber نیست. در این حالت وضعیت می‌تواند `unknown` بماند.
+قطع اینترنت، خاموش بودن گوشی یا suspend بودن مرورگر به‌تنهایی به معنی inactive بودن Subscriber نیست. خطای `404` یا `410` از Web Push فقط وضعیت را `invalid` می‌کند؛ رکورد حذف نمی‌شود.
 
-خطای `404` یا `410` از Web Push به معنی نامعتبر شدن Subscription است؛ Subscriber در Redis باقی می‌ماند و فقط `subscriptionStatus = invalid` می‌شود تا بعداً قابل مدیریت و بررسی باشد.
+### شروع تمیز
 
-`notificationEnabled` و اعتبار Web Push عمداً دو مفهوم جدا هستند. کاربر می‌تواند Notification را از Settings برنامه خاموش کند، بدون اینکه Subscription حذف شود. Wake-up endpoint Subscriberهای خاموش یا نامعتبر را skip می‌کند.
+در مهاجرت از Upstash، هیچ رکوردی از Redis منتقل نمی‌شود. پس از راه‌اندازی Supabase، هر دستگاه با باز کردن برنامه و فعال‌سازی اعلان، Subscription خود را دوباره ثبت می‌کند. اطلاعات VAPID و منطق Service Worker تغییر نمی‌کنند.
 
-مرورگر/سیستم‌عامل ممکن است permission اعلان را خارج از برنامه تغییر دهد. server نمی‌تواند همیشه این تغییر را به‌صورت مستقیم تشخیص دهد؛ وقتی کاربر دوباره برنامه را باز کند، وضعیت permission و Subscription دوباره synchronize می‌شود.
+### امنیت دیتابیس و پنل
+
+- RLS روی جدول فعال است و هیچ policy عمومی برای `anon` یا `authenticated` تعریف نشده است.
+- دسترسی دیتابیس فقط از APIهای server-side با `SUPABASE_SECRET_KEY` انجام می‌شود.
+- `SUPABASE_SECRET_KEY` هرگز نباید با پیشوند `NEXT_PUBLIC_` تعریف یا در کد client استفاده شود.
+- APIهای پنل مدیریت با `ADMIN_API_SECRET` و header با نام `x-admin-secret` محافظت می‌شوند.
+- کلید مدیریت در UI فقط در `sessionStorage` همان تب نگهداری می‌شود.
+
+## Environment variables
+
+Vercel Production و Preview:
+
+- `SUPABASE_URL`
+- `SUPABASE_SECRET_KEY` — کلید Secret جدید Supabase؛ کلید legacy با نام `service_role` نیز تا زمان مهاجرت کلیدها قابل استفاده است.
+- `ADMIN_API_SECRET` — یک مقدار تصادفی و قوی برای محافظت از APIهای مدیریت.
+- `NEXT_PUBLIC_VAPID_PUBLIC_KEY`
+- `VAPID_PRIVATE_KEY`
+- `VAPID_SUBJECT`
+- `PUSH_WAKEUP_SECRET`
+
+GitHub Actions:
+
+- `APP_URL`
+- `PUSH_WAKEUP_SECRET`
+
+مقادیر واقعی secret نباید در repository قرار بگیرند. پس از اطمینان از deploy موفق، متغیرهای قدیمی Upstash یعنی `KV_REST_API_URL`, `KV_REST_API_TOKEN`, `KV_REST_API_READ_ONLY_TOKEN` و `REDIS_URL` دیگر لازم نیستند و می‌توان آن‌ها را از Vercel حذف کرد.
 
 ## Timezone
 
-Timezone قابل تنظیم توسط کاربر حذف شده است.
+Timezone قابل تنظیم توسط کاربر وجود ندارد.
 
 - task time یک local wall-clock time است؛ مثل `18:00`.
-- زمان فعلی باید بر اساس ساعت local خود دستگاه خوانده شود.
-- بنابراین اگر کاربر ساعت دستگاه را دستی تنظیم کرده باشد، همان ساعت مبنای notification است.
-- نباید دوباره `settings.timeZone` یا تبدیل‌های `Intl` برای timezone تنظیم‌شده توسط کاربر اضافه شود.
+- زمان فعلی بر اساس ساعت local خود دستگاه خوانده می‌شود.
+- نباید دوباره `settings.timeZone` یا تبدیل‌های timezone قابل تنظیم اضافه شود.
 
 ## Reminder window
 
-Backend/cron قرار نیست دقیقاً در یک ثانیه مشخص notification را اجرا کند. GitHub Actions تقریباً هر ۵ دقیقه wake-up می‌کند.
-
-Service Worker باید یک پنجره زمانی داشته باشد تا تأخیر cron باعث از دست رفتن reminder نشود. در عین حال هر occurrence باید فقط یک بار notification بدهد.
+GitHub Actions تقریباً هر ۵ دقیقه wake-up می‌کند. cron زمان دقیق را تضمین نمی‌کند؛ Service Worker باید پنجره زمانی reminder داشته باشد تا تأخیر باعث از دست رفتن reminder نشود. هر occurrence باید فقط یک بار notification بدهد.
 
 کلید deduplication باید بر اساس occurrence باشد، مانند:
 
@@ -89,142 +103,52 @@ taskId + localDate + taskTime
 
 ## Page / UI
 
-`app/page.tsx` نباید مسئول scheduler یا timer notification باشد.
-
-مسئولیت page:
-
-- task CRUD
-- UI state
-- settings UI
-- local persistence
-- نمایش `CategorySelect` فقط وقتی `showCategories` فعال است
+`app/page.tsx` مسئول task CRUD، UI state، settings UI، local persistence و نمایش CategorySelect است؛ scheduler یا timer notification نباید به page منتقل شود.
 
 Category behavior:
 
-- `showCategories = true` → CategorySelect در فرم task نمایش داده می‌شود.
-- `showCategories = false` → dropdown انتخاب category اصلاً render نمی‌شود و task جدید بدون category ذخیره می‌شود.
+- `showCategories = true` → CategorySelect نمایش داده می‌شود.
+- `showCategories = false` → dropdown نمایش داده نمی‌شود و task جدید بدون category ذخیره می‌شود.
 - category موجود روی taskهای قبلی پاک نمی‌شود.
-- اگر task category داشته باشد، label همان category روی task نمایش داده می‌شود؛ task بدون category هیچ label دسته‌بندی ندارد.
 
 ## IndexedDB
 
-Taskها و settings در IndexedDB محلی نگهداری می‌شوند.
-
-Schema باید با حذف priority و timezone هماهنگ باشد. Migration فعلی باید داده‌های قدیمی `priority` و `timeZone` را پاک کند و index قدیمی priority را حذف کند.
-
-`showCategories` یک setting پایدار است و migration آن با مقدار پیش‌فرض `true` اضافه شده است تا کاربران موجود رفتار قبلی UI را از دست ندهند.
-
-## Web Push / Vercel / Redis
-
-پروژه روی Vercel deploy شده است.
-
-Redis به پروژه Vercel متصل است و environment variables مربوط به Redis در Vercel تنظیم شده‌اند. کد server-side از environment برای اتصال Redis استفاده می‌کند؛ credentialهای Redis نباید داخل repository قرار بگیرند.
-
-Web Push با VAPID کار می‌کند:
-
-- VAPID public key: client-side برای subscription
-- VAPID private key: فقط server-side
-- subscriptionهای Web Push در 
-
-### Secret مربوط به wake-up
-
-برای endpoint wake-up یک secret مشترک بین Vercel و GitHub Actions استفاده می‌شود:
-
-```text
-Vercel:
-PUSH_WAKEUP_SECRET
-
-GitHub Actions:
-APP_URL
-
-PUSH_WAKEUP_SECRET
-```
-
-مقادیر واقعی secret نباید در این فایل نوشته شوند.
-
-## GitHub Actions
-
-دو workflow برای پروژه در نظر گرفته شده/اضافه شده‌اند:
-
-1. **CI** — روی push/PR برای نصب dependency و اجرای build.
-2. **Push wake-up** — اجرای cron تقریباً هر ۵ دقیقه و ارسال request امن به endpoint Vercel برای wake-up کردن Web Push.
-
-GitHub Actions فقط trigger/scheduler است؛ منطق notification و Push باید در Vercel/server و Service Worker باقی بماند.
-
-نکته: cronهای GitHub Actions زمان دقیق تضمین‌شده ندارند؛ بنابراین Service Worker باید reminder window داشته باشد.
+Taskها و settings در IndexedDB محلی نگهداری می‌شوند. Schema و migration باید با حذف priority و timezone هماهنگ بماند. `showCategories` با مقدار پیش‌فرض `true` برای کاربران موجود اضافه شده است.
 
 ## PWA install prompt
 
-Install prompt باید فقط یک بار برای هر browser/device نشان داده شود وقتی کاربر هنوز برنامه را نصب نکرده است.
-
-بعد از `appinstalled` یا قبول نصب، وضعیت نصب باید persist شود تا refresh یا navigation باعث نمایش دوباره banner نشود.
+Install prompt فقط وقتی برنامه نصب نشده است و مطابق منطق فعلی پروژه نمایش داده می‌شود. بعد از `appinstalled` یا قبول نصب، وضعیت نصب persist می‌شود تا refresh یا navigation باعث نمایش دوباره banner نشود.
 
 ## Priority — حذف‌شده
 
-Feature `priority` عمداً از پروژه حذف شده است.
+نباید `Priority` type، `PrioritySelect`، فیلد priority در task model، priority index در IndexedDB یا priority logic در UI/scheduling برگردد.
 
-نباید دوباره این موارد برگردند:
+## فایل‌ها / نواحی مهم
 
-- `Priority` type
-- `PrioritySelect`
-- priority field در task model
-- priority index در IndexedDB
-- priority logic در UI یا scheduling
+- `app/page.tsx` — task UI و CRUD
+- `app/settings/page.tsx` — تنظیمات و notification
+- `lib/db.ts` — schema و migration IndexedDB
+- `lib/notifications.ts` — permission و Push helpers
+- Service Worker / `worker/` — schedule و نمایش notification در background
+- `app/api/push/*` — subscription و wake-up endpoints
+- `lib/server/pushStore.ts` — persistence و lifecycle Subscriberها در Supabase
+- `lib/server/adminAuth.ts` — محافظت APIهای پنل مدیریت
+- `app/admin/subscribers/page.tsx` — پنل مدیریت Subscriberها
+- `.github/workflows/push-wakeup.yml` — cron امن wake-up
 
-## فایل‌ها / نواحی مهم برای review بعدی
-
-- `app/page.tsx` — task UI و CRUD؛ نباید scheduler داخلی داشته باشد.
-- `app/settings/page.tsx` — تنظیمات نمایش و notification.
-- `lib/db.ts` — schema و migration IndexedDB.
-- `lib/notifications.ts` — permission/local notification/Push helpers.
-- Service Worker / `worker/` — محل بررسی schedule و نمایش notification در background.
-- APIهای `app/api/push/*` — subscription و wake-up server endpoints.
-- `lib/server/pushStore.ts` — persistence و lifecycle Subscriberها در Redis.
-=======
-- `store/settingsStore.ts` — settings بدون timezone و با `showCategories`.
-- `.github/workflows/*` — CI و wake-up cron.
-- Vercel environment — Redis، VAPID و `PUSH_WAKEUP_SECRET`.
-
-## وضعیت و کارهای باقی‌مانده
-
-### انجام‌شده
-
-- ساده‌سازی `page.tsx`
-- حذف scheduler وابسته به page/timer
-- حذف timezone setting
-- حذف priority
-- migration برای داده‌های قدیمی
-- اضافه شدن/تنظیم GitHub Actions
-- استفاده از Redis/Vercel برای subscriptionهای Push
-- اصلاح install prompt one-time
-- اضافه شدن تنظیم نمایش CategorySelect
-- حفظ categoryهای قبلی هنگام خاموش کردن انتخاب category
-- build موفق در CI و Vercel
-- Preview تست شده
-- نگه‌داشتن Subscriberها در Redis به‌جای حذف در خطای `404/410`
-- تفکیک `notificationEnabled` از `subscriptionStatus`
-- ثبت زمان‌های lifecycle مربوط به Subscriber
-- همگام‌سازی خاموش/روشن کردن Notification از Settings با Subscriber سمت server
-- اضافه شدن پنل عمومی مدیریت Subscribe
-
-### قبل از merge نهایی باید بررسی شود
+## موارد تست پس از استقرار
 
 - اجرای واقعی wake-up از GitHub Actions
+- ثبت مجدد Subscription از Android و iOS
 - دریافت Push در حالت PWA بسته/background
-- task با reminder کمتر از پنجره ۵ دقیقه‌ای
+- reminder با فاصله کمتر از پنجره ۵ دقیقه‌ای
 - جلوگیری از duplicate notification
 - تغییر/حذف task بعد از ایجاد subscription
 - رفتار با ساعت دستی دستگاه
-- مدیریت Subscriberهای `invalid` بدون حذف از Redis
-- بررسی نهایی Service Worker روی Android/iOS
-- تست خاموش/روشن کردن category visibility و taskهای دارای/فاقد category
-- تست خاموش کردن Notification از Settings و اطمینان از skip شدن wake-up برای آن Subscriber
-- بررسی و رفع مشکل فعلی ثبت نشدن Subscriber در Redis در محیط Vercel/Upstash
-=======
-- پاک شدن subscriptionهای نامعتبر از Redis
-- بررسی نهایی Service Worker روی Android/iOS
-- تست خاموش/روشن کردن category visibility و taskهای دارای/فاقد category
+- مدیریت Subscriberهای `invalid` بدون حذف از دیتابیس
+- خاموش/روشن کردن Notification از Settings و skip شدن wake-up برای Subscriber خاموش
+- رد درخواست‌های پنل مدیریت بدون `ADMIN_API_SECRET` معتبر
 
-## قانون برای refactorهای بعدی
+## قانون refactor
 
-سادگی اولویت دارد. برای هر feature جدید، قبل از اضافه کردن abstraction باید بررسی شود که آیا همان رفتار را می‌توان با Service Worker + IndexedDB + Web Push موجود پیاده کرد یا نه.
+سادگی اولویت دارد. برای هر feature جدید، قبل از اضافه کردن abstraction بررسی شود که آیا همان رفتار را می‌توان با Service Worker + IndexedDB + Web Push موجود پیاده کرد یا نه.
